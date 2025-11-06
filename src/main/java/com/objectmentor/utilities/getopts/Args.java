@@ -1,51 +1,28 @@
 package com.objectmentor.utilities.getopts;
 
+import static com.objectmentor.utilities.getopts.ArgsException.ErrorCode.INVALID_ARGUMENT_FORMAT;
+import static com.objectmentor.utilities.getopts.ArgsException.ErrorCode.INVALID_ARGUMENT_NAME;
+import static com.objectmentor.utilities.getopts.ArgsException.ErrorCode.UNEXPECTED_ARGUMENT;
+
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 
 public class Args {
-    private String schema;
-    private String[] args;
-    private boolean valid = true;
-    private final Set<Character> unexpectedArguments = new TreeSet<Character>();
-    private final Map<Character, Boolean> booleanArgs = new HashMap<Character, Boolean>();
-    private final Map<Character, String> stringArgs = new HashMap<Character, String>();
+    private final Map<Character, ArgumentMarshaler> marshalers = new HashMap<Character, ArgumentMarshaler>();
     private final Set<Character> argsFound = new HashSet<Character>();
-    private int currentArgument;
-    private char errorArgument = '\0';
-
-    private enum ErrorCode {
-        OK, MISSING_STRING
-    }
-
-    private ErrorCode errorCode = ErrorCode.OK;
+    private ListIterator<String> currentArgument;
 
     public Args(String schema, String[] args) throws ArgsException {
-        this.schema = schema;
-        this.args = args;
-        parse();
-        if (!valid) {
-            throw new ArgsException(errorMessage());
-        }
+        parseSchema(schema);
+        parseArgumentStrings(Arrays.asList(args));
     }
 
-    public boolean isValid() {
-        return valid;
-    }
-
-    private void parse() throws ArgsException {
-        if (schema.length() == 0 && args.length == 0) {
-            return;
-        }
-
-        parseSchema();
-        parseArguments();
-    }
-
-    private void parseSchema() throws ArgsException {
+    private void parseSchema(String schema) throws ArgsException {
         for (String element : schema.split(",")) {
             if (element.length() > 0) {
                 parseSchemaElement(element.trim());
@@ -57,149 +34,66 @@ public class Args {
         char elementId = element.charAt(0);
         String elementTail = element.substring(1);
         validateSchemaElementId(elementId);
-        if (isBooleanSchemaElement(elementTail)) {
-            parseBooleanSchemaElement(elementId);
-        } else if (isStringSchemaElement(elementTail)) {
-            parseStringSchemaElement(elementId);
+        if (elementTail.length() == 0) {
+            marshalers.put(elementId, new BooleanArgumentMarshaler());
+        } else if (elementTail.equals("*")) {
+            marshalers.put(elementId, new StringArgumentMarshaler());
         } else {
-            throw new ArgsException(
-                    String.format("Invalid format: -%c%s.", elementId, elementTail));
+            throw new ArgsException(INVALID_ARGUMENT_FORMAT, elementId, elementTail);
         }
     }
 
     private void validateSchemaElementId(char elementId) throws ArgsException {
         if (!Character.isLetter(elementId)) {
-            throw new ArgsException(
-                    String.format("Bad character: %c in Args format: %s", elementId, schema));
+            throw new ArgsException(INVALID_ARGUMENT_NAME, elementId, null);
         }
     }
 
-    private boolean isStringSchemaElement(String elementTail) {
-        return elementTail.equals("*");
-    }
-
-    private boolean isBooleanSchemaElement(String elementTail) {
-        return elementTail.length() == 0;
-    }
-
-    private void parseBooleanSchemaElement(char elementId) {
-        booleanArgs.put(elementId, false);
-    }
-
-    private void parseStringSchemaElement(char elementId) {
-        stringArgs.put(elementId, "");
-    }
-
-    private void parseArguments() {
-        for (currentArgument = 0; currentArgument < args.length; currentArgument++) {
-            String arg = args[currentArgument];
-            parseArgument(arg);
+    private void parseArgumentStrings(List<String> argsList) throws ArgsException {
+        for (currentArgument = argsList.listIterator(); currentArgument.hasNext(); ) {
+            String argString = currentArgument.next();
+            if (argString.startsWith("-")) {
+                parseArgumentCharacters(argString.substring(1));
+            } else {
+                currentArgument.previous();
+                break;
+            }
         }
     }
 
-    private void parseArgument(String arg) {
-        if (arg.startsWith("-")) {
-            parseElements(arg);
+    private void parseArgumentCharacters(String argChars) throws ArgsException {
+        for (int i = 0; i < argChars.length(); i++) {
+            parseArgumentCharacter(argChars.charAt(i));
         }
     }
 
-    private void parseElements(String arg) {
-        for (int i = 1; i < arg.length(); i++) {
-            parseElement(arg.charAt(i));
+    private void parseArgumentCharacter(char argChar) throws ArgsException {
+        ArgumentMarshaler m = marshalers.get(argChar);
+        if (m == null) {
+            throw new ArgsException(UNEXPECTED_ARGUMENT, argChar, null);
         }
-    }
-
-    private void parseElement(char argChar) {
-        if (setArgument(argChar)) {
-            argsFound.add(argChar);
-        } else {
-            unexpectedArguments.add(argChar);
-            valid = false;
+        argsFound.add(argChar);
+        try {
+            m.set(currentArgument);
+        } catch (ArgsException e) {
+            e.setErrorArgumentId(argChar);
+            throw e;
         }
-    }
-
-    private boolean setArgument(char argChar) {
-        boolean set = true;
-        if (isBoolean(argChar)) {
-            setBooleanArg(argChar, true);
-        } else if (isString(argChar)) {
-            setStringArg(argChar);
-        } else {
-            set = false;
-        }
-        return set;
-    }
-
-    private void setBooleanArg(char argChar, boolean value) {
-        booleanArgs.put(argChar, value);
-    }
-
-    private void setStringArg(char argChar) {
-        currentArgument++;
-        if (currentArgument >= args.length) {
-            valid = false;
-            errorArgument = argChar;
-            errorCode = ErrorCode.MISSING_STRING;
-        } else {
-            stringArgs.put(argChar, args[currentArgument]);
-        }
-    }
-
-    private boolean isBoolean(char argChar) {
-        return booleanArgs.containsKey(argChar);
-    }
-
-    private boolean isString(char argChar) {
-        return stringArgs.containsKey(argChar);
-    }
-
-    public int cardinality() {
-        return argsFound.size();
-    }
-
-    public String usage() {
-        if (schema.length() > 0) {
-            return "-[" + schema + "]";
-        }
-        return "";
-    }
-
-    public String errorMessage() {
-        if (unexpectedArguments.size() > 0) {
-            return unexpectedArgumentMessage();
-        }
-        if (errorCode == ErrorCode.MISSING_STRING) {
-            return String.format("Could not find string parameter for -%c.", errorArgument);
-        }
-        return "";
-    }
-
-    private String unexpectedArgumentMessage() {
-        StringBuffer message = new StringBuffer("Argument(s) -");
-        for (char c : unexpectedArguments) {
-            message.append(c);
-        }
-        message.append(" unexpected.");
-        return message.toString();
-    }
-
-    public boolean getBoolean(char arg) {
-        return falseIfNull(booleanArgs.get(arg));
-    }
-
-    private boolean falseIfNull(Boolean b) {
-        return b == null ? false : b;
-    }
-
-    public String getString(char arg) {
-        return blankIfNull(stringArgs.get(arg));
-    }
-
-    private String blankIfNull(String s) {
-        return s == null ? "" : s;
     }
 
     public boolean has(char arg) {
         return argsFound.contains(arg);
+    }
+
+    public int nextArgument() {
+        return currentArgument.nextIndex();
+    }
+
+    public boolean getBoolean(char arg) {
+        return BooleanArgumentMarshaler.getValue(marshalers.get(arg));
+    }
+
+    public String getString(char arg) {
+        return StringArgumentMarshaler.getValue(marshalers.get(arg));
     }
 }
